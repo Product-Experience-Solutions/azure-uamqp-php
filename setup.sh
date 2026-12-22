@@ -148,15 +148,11 @@ if [ -d "azure-uamqp-c" ]; then
     # Clean previous build
     rm -rf cmake
 else
-    echo "Cloning azure-uamqp-c repository..."
-    git clone --recursive --depth 1 https://github.com/Azure/azure-uamqp-c.git
+    echo "Fetching the tested azure-uamqp-c revision..."
+    bash "${UAMQP_EXT_DIR}/scripts/fetch-uamqp-source.sh" azure-uamqp-c || exit 1
     cd azure-uamqp-c || exit 1
 
-    if [ ! -d ".git" ]; then
-        echo "✗ Failed to clone azure-uamqp-c"
-        exit 1
-    fi
-    echo "✓ Repository cloned"
+    echo "✓ uAMQP source checked out"
 fi
 
 bash "${UAMQP_EXT_DIR}/scripts/apply-uamqp-patches.sh" "${UAMQP_LIBS_BUILD_DIR}/azure-uamqp-c" || exit 1
