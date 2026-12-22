@@ -41,7 +41,8 @@ namespace
     }
 }
 
-Producer::Producer(Session &session) : session(session)
+Producer::Producer(Session &session, const std::string &resourceName)
+    : session(session), resourceName(resourceName)
 {
 }
 
@@ -60,21 +61,21 @@ Producer::~Producer()
     }
 }
 
-void Producer::rememberCondition(const char *condition) noexcept
+void Producer::rememberCondition(char (&destination)[129], const char *condition) noexcept
 {
-    if (condition == nullptr || errorCondition[0] != '\0') {
+    if (condition == nullptr || destination[0] != '\0') {
         return;
     }
     size_t length = 0;
-    for (; length < sizeof(errorCondition) && condition[length] != '\0'; ++length) {
+    for (; length < sizeof(destination) && condition[length] != '\0'; ++length) {
         const char c = condition[length];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == ':' || c == '-' || c == '_' || c == '.')) {
             return;
         }
     }
-    if (length > 0 && length < sizeof(errorCondition)) {
-        std::memcpy(errorCondition, condition, length);
+    if (length > 0 && length < sizeof(destination)) {
+        std::memcpy(destination, condition, length + 1);
     }
 }
 
@@ -90,7 +91,7 @@ void Producer::onSendComplete(void *context, MESSAGE_SEND_RESULT result, AMQP_VA
     if (result == MESSAGE_SEND_ERROR && deliveryState != nullptr) {
         const char *condition = rejectionCondition(deliveryState);
         producer.rejected = condition != nullptr;
-        producer.rememberCondition(condition);
+        rememberCondition(producer.sendErrorCondition, condition);
     }
 }
 
@@ -105,7 +106,7 @@ void Producer::onLinkDetach(void *context, ERROR_HANDLE error) noexcept
     producer.linkDetached = true;
     const char *condition = nullptr;
     if (error != nullptr && error_get_condition(error, &condition) == 0) {
-        producer.rememberCondition(condition);
+        rememberCondition(producer.transportErrorCondition, condition);
     }
 }
 
@@ -115,16 +116,16 @@ void Producer::onConnectionClose(void *context, ERROR_HANDLE error) noexcept
     producer.connectionClosed = true;
     const char *condition = nullptr;
     if (error != nullptr && error_get_condition(error, &condition) == 0) {
-        producer.rememberCondition(condition);
+        rememberCondition(producer.transportErrorCondition, condition);
     }
 }
 
 PublishResult Producer::failure(bool submitted, const char *code, const char *message) const
 {
-    return {submitted ? PublishOutcome::Unknown : PublishOutcome::Failed, nullptr, code, errorCondition, message};
+    return {submitted ? PublishOutcome::Unknown : PublishOutcome::Failed, nullptr, code, transportErrorCondition, message};
 }
 
-PublishResult Producer::publish(const std::string &resourceName, MESSAGE_HANDLE message, Clock::time_point deadline)
+const char *Producer::configureSender()
 {
     Connection &connection = *session.getConnection();
     {
@@ -138,24 +139,48 @@ PublishResult Producer::publish(const std::string &resourceName, MESSAGE_HANDLE 
     if (link == nullptr || link_set_snd_settle_mode(link, sender_settle_mode_unsettled) != 0 ||
         link_set_max_message_size(link, 65536) != 0 ||
         link_subscribe_on_link_detach_received(link, onLinkDetach, this) == nullptr) {
-        return failure(false, "sender-setup-failed", "Could not configure AMQP sender link");
+        return "Could not configure AMQP sender link";
     }
     connectionCloseSubscription =
         connection_subscribe_on_connection_close_received(connection.getConnectionHandler(), onConnectionClose, this);
     if (connectionCloseSubscription == nullptr) {
-        return failure(false, "sender-setup-failed", "Could not observe AMQP connection closure");
+        return "Could not observe AMQP connection closure";
     }
     sender = messagesender_create(link, onSenderState, this);
     if (sender == nullptr) {
-        return failure(false, "sender-setup-failed", "Could not create AMQP message sender");
+        return "Could not create AMQP message sender";
     }
     if (connection.isDebugOn()) {
         messagesender_set_trace(sender, true);
     }
-    if (messagesender_open(sender) != 0) {
-        return failure(false, "sender-open-failed", "Could not open AMQP message sender");
+    return nullptr;
+}
+
+bool Producer::isOpen() const
+{
+    return senderState == MESSAGE_SENDER_STATE_OPEN && !linkDetached && !connectionClosed &&
+           !session.getConnection()->hasConnectionFailed();
+}
+
+PublishResult Producer::publish(MESSAGE_HANDLE message, Clock::time_point deadline)
+{
+    // Reuse is allowed only after the previous send's disposition callback has returned.
+    sendCompleted = false;
+    hasPeerDisposition = false;
+    rejected = false;
+    sendErrorCondition[0] = '\0';
+
+    if (sender == nullptr) {
+        const char *setupError = configureSender();
+        if (setupError != nullptr) {
+            return failure(false, "sender-setup-failed", setupError);
+        }
+        if (messagesender_open(sender) != 0) {
+            return failure(false, "sender-open-failed", "Could not open AMQP message sender");
+        }
     }
 
+    Connection &connection = *session.getConnection();
     bool submitted = false;
     for (;;) {
         if (sendCompleted && hasPeerDisposition) {
@@ -164,7 +189,7 @@ PublishResult Producer::publish(const std::string &resourceName, MESSAGE_HANDLE 
             }
             if (sendResult == MESSAGE_SEND_ERROR) {
                 return {PublishOutcome::NotAccepted, rejected ? "rejected" : nullptr, "not-accepted",
-                        errorCondition, "The AMQP peer did not accept the message"};
+                        sendErrorCondition, "The AMQP peer did not accept the message"};
             }
         }
         if (linkDetached) {
@@ -179,8 +204,11 @@ PublishResult Producer::publish(const std::string &resourceName, MESSAGE_HANDLE 
 
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (remaining.count() <= 0 || (sendCompleted && sendResult == MESSAGE_SEND_TIMEOUT)) {
-            return failure(submitted, "timeout", submitted ? "Timed out waiting for AMQP acceptance"
-                                                           : "Timed out opening the AMQP sender");
+            if (submitted) {
+                return failure(true, "timeout", "Timed out waiting for AMQP acceptance");
+            }
+            return failure(false, "timeout", senderState == MESSAGE_SENDER_STATE_OPEN
+                ? "Timed out before submitting the AMQP message" : "Timed out opening the AMQP sender");
         }
         if (sendCompleted) {
             return failure(submitted, "unconfirmed", "The AMQP send ended without a broker disposition");

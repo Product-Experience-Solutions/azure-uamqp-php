@@ -70,6 +70,39 @@ try {
     $receiver = connection();
     check(receiveBatch($receiver, 1) === [], 'Test queue must initially be empty');
     $run = 'receiver-' . bin2hex(random_bytes(6));
+    $bulkSender = connection(false);
+    $expectedBodies = [];
+    for ($batchIndex = 0; $batchIndex < 2; ++$batchIndex) {
+        $messages = [];
+        for ($index = 0; $index < 50; ++$index) {
+            $id = "{$run}-bulk-{$batchIndex}-{$index}";
+            $body = json_encode(['sku' => $id, 'description' => str_repeat('OF001 fixture ', 48)], JSON_THROW_ON_ERROR);
+            $message = new Message($body);
+            $message->setMessageId($id);
+            $messages[] = $message;
+            $expectedBodies[$id] = $body;
+        }
+        $bulkResult = $bulkSender->publishBulkWithResult('test-queue', $messages);
+        check($bulkResult['publishedCount'] === 50 && count($bulkResult['results']) === 50,
+            'The broker must accept all 50 items in the bulk call');
+        foreach ($bulkResult['results'] as $index => $item) {
+            check($item['inputIndex'] === $index && $item['messageId'] === $messages[$index]->getMessageId() &&
+                $item['outcome'] === 'accepted' && $item['disposition'] === 'accepted', 'Bulk result matches input');
+        }
+    }
+    for ($index = 0; $index < 10; ++$index) {
+        $received = receiveBatch($receiver, 10);
+        check(count($received) === 10, 'Each bulk receive completes ten messages');
+        foreach ($received as $message) {
+            $id = $message->getMessageId();
+            check(isset($expectedBodies[$id]) && $message->getBody() === $expectedBodies[$id],
+                'Each bulk input produces one matching broker message');
+            unset($expectedBodies[$id]);
+        }
+    }
+    check($expectedBodies === [] && receiveBatch($receiver, 1) === [], 'Exactly 100 bulk messages were received');
+    echo "Bulk publishing: two calls of 50 matched 100 receiver bodies and IDs\n";
+
     foreach ([1, 2, 10] as $batchSize) {
         $expected = publishMessages($run . '-batch' . $batchSize, 40);
         $actual = [];

@@ -21,6 +21,7 @@ class Producer
 {
 private:
     Session &session;
+    const std::string resourceName;
     LINK_HANDLE link = nullptr;
     MESSAGE_SENDER_HANDLE sender = nullptr;
     ON_CONNECTION_CLOSED_EVENT_SUBSCRIPTION_HANDLE connectionCloseSubscription = nullptr;
@@ -31,23 +32,25 @@ private:
     bool rejected = false;
     bool linkDetached = false;
     bool connectionClosed = false;
-    char errorCondition[129] = {};
+    char sendErrorCondition[129] = {};
+    char transportErrorCondition[129] = {};
 
     static void onSendComplete(void *context, MESSAGE_SEND_RESULT result, AMQP_VALUE deliveryState) noexcept;
     static void onSenderState(void *context, MESSAGE_SENDER_STATE state, MESSAGE_SENDER_STATE previous) noexcept;
     static void onLinkDetach(void *context, ERROR_HANDLE error) noexcept;
     static void onConnectionClose(void *context, ERROR_HANDLE error) noexcept;
-    void rememberCondition(const char *condition) noexcept;
+    static void rememberCondition(char (&destination)[129], const char *condition) noexcept;
+    const char *configureSender();
     PublishResult failure(bool submitted, const char *code, const char *message) const;
 
 public:
-    explicit Producer(Session &session);
+    Producer(Session &session, const std::string &resourceName);
     ~Producer();
     Producer(const Producer &) = delete;
     Producer &operator=(const Producer &) = delete;
 
-    PublishResult publish(const std::string &resourceName, MESSAGE_HANDLE message,
-                          std::chrono::steady_clock::time_point deadline);
+    bool isOpen() const;
+    PublishResult publish(MESSAGE_HANDLE message, std::chrono::steady_clock::time_point deadline);
 };
 
 #endif

@@ -5,6 +5,7 @@
 #include "azure_c_shared_utility/socketio.h"
 #include "azure_uamqp_c/uamqp.h"
 #include <phpcpp.h>
+#include <vector>
 #include "Session.h"
 
 class Session;
@@ -48,6 +49,8 @@ private:
     static void onConnectionState(void *context, CONNECTION_STATE state, CONNECTION_STATE previous) noexcept;
     void ensureCanPublish() const;
     PublishResult publishMessage(const std::string &resourceName, Message &message, int64_t timeoutMs);
+    std::vector<PublishResult> publishBulk(const std::string &resourceName, const std::vector<Message *> &messages,
+                                          int64_t timeoutMs);
 
 public:
     Connection();
@@ -56,6 +59,7 @@ public:
     void __construct(Php::Parameters &params);
     void publish(Php::Parameters &params);
     Php::Value publishWithResult(Php::Parameters &params);
+    Php::Value publishBulkWithResult(Php::Parameters &params);
     void setCallback(Php::Parameters &params);
     void consume();
     Php::Value wasCloseRequested();

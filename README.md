@@ -51,6 +51,25 @@ The supported environment variables and their defaults are documented in [`INSTA
 
 `Connection::publish($resourceName, $message)` retains its two arguments and returns void on accepted sends. It throws on unaccepted or unconfirmed sends.
 
+## Bulk publishing with per-message results
+
+`Connection::publishBulkWithResult($resourceName, $messages, $timeoutMs = 10000)` accepts a zero-based list of up to 1,000 `Message` objects. Each object's body and properties make up one AMQP message. Split larger lists across calls. An empty list returns a count of zero and an empty result list without connecting.
+
+```php
+$messages = [
+    new Azure\uAMQP\Message('{"sequence":1}'),
+    new Azure\uAMQP\Message('{"sequence":2}'),
+];
+$bulk = $connection->publishBulkWithResult('test-queue', $messages);
+foreach ($bulk['results'] as $result) {
+    printf("%d %s %s\n", $result['inputIndex'], $result['messageId'], $result['outcome']);
+}
+```
+
+The return array contains `transport`, `publishedCount` for explicitly accepted messages, and `results` in input order. Each item has `inputIndex` and the same fields as a single-publish result. Missing message IDs are assigned on the original objects. Use distinct IDs for distinct logical messages when broker duplicate detection is enabled.
+
+The call opens one sender and waits for each message's disposition before sending the next. One timeout budget covers the whole call's connection setup and dispatch. A definitive rejection leaves earlier results intact and allows subsequent messages while the sender is open. If a timeout or transport failure ends the send, untouched entries are reported as `failed` with `errorCode = not-submitted`. An attempted delivery without a definitive disposition is `unknown` and may already be present on the broker.
+
 ## Receiving safely
 
 `Connection::setCallback($resource, $onMessage, $loop, $maxLinkCredit)` accepts an optional positive

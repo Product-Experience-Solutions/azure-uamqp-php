@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 #include <iomanip>
+#include <vector>
 #include <unistd.h>
 #include "c_logging/logger.h"
 #include "c_logging/log_sink_console.h"
@@ -22,6 +23,7 @@
 namespace
 {
     constexpr int64_t defaultPublishTimeoutMs = 10000;
+    constexpr int maxBulkMessages = 1000;
     FILE* debugLogFile = NULL;
     unsigned long connectionSequence = 0;
 
@@ -36,16 +38,57 @@ namespace
         static_cast<Connection *>(context)->handleIoError();
     }
 
-    Message &publishMessageArgument(const Php::Parameters &params)
+    Message &requireMessage(const Php::Value &value)
     {
-        if (params.size() < 2 || !params[1].instanceOf("Azure\\uAMQP\\Message")) {
+        if (!value.instanceOf("Azure\\uAMQP\\Message")) {
             throw Php::Exception("message must be an Azure\\uAMQP\\Message");
         }
-        Message *message = params[1].implementation<Message>();
+        Message *message = value.implementation<Message>();
         if (message == nullptr) {
             throw Php::Exception("Could not access the native AMQP message");
         }
         return *message;
+    }
+
+    Message &publishMessageArgument(const Php::Parameters &params)
+    {
+        if (params.size() < 2) {
+            throw Php::Exception("message must be an Azure\\uAMQP\\Message");
+        }
+        return requireMessage(params[1]);
+    }
+
+    int64_t publishTimeout(const Php::Parameters &params)
+    {
+        if (params.size() > 2 && !params[2].isNumeric()) {
+            throw Php::Exception("timeoutMs must be an integer");
+        }
+        const auto timeoutMs = params.size() > 2 ? params[2].numericValue() : defaultPublishTimeoutMs;
+        if (timeoutMs < 1 || timeoutMs > std::numeric_limits<int32_t>::max()) {
+            throw Php::Exception("timeoutMs must be between 1 and 2147483647 milliseconds");
+        }
+        return timeoutMs;
+    }
+
+    Php::Array publishResponse(const PublishResult &result, const Php::Value &messageId)
+    {
+        const char *outcome = "unknown";
+        switch (result.outcome) {
+            case PublishOutcome::Accepted: outcome = "accepted"; break;
+            case PublishOutcome::NotAccepted: outcome = "not-accepted"; break;
+            case PublishOutcome::Failed: outcome = "failed"; break;
+            case PublishOutcome::Unknown: break;
+        }
+        Php::Array response;
+        response["transport"] = "amqp";
+        response["messageId"] = messageId;
+        response["outcome"] = outcome;
+        response["disposition"] = result.disposition == nullptr ? Php::Value() : Php::Value(result.disposition);
+        response["publishedCount"] = result.outcome == PublishOutcome::Accepted ? 1 : 0;
+        response["errorCode"] = result.errorCode == nullptr ? Php::Value() : Php::Value(result.errorCode);
+        response["errorCondition"] = result.errorCondition.empty() ? Php::Value() : Php::Value(result.errorCondition);
+        response["errorMessage"] = result.errorMessage.empty() ? Php::Value() : Php::Value(result.errorMessage);
+        return response;
     }
 
     int debugFileSinkInit()
@@ -289,8 +332,8 @@ PublishResult Connection::publishMessage(const std::string &resourceName, Messag
     PublishResult result{PublishOutcome::Failed, nullptr, "connection-setup-failed", "", ""};
     try {
         connect();
-        Producer producer(*session);
-        result = producer.publish(resourceName, message.getMessageHandler(), deadline);
+        Producer producer(*session, resourceName);
+        result = producer.publish(message.getMessageHandler(), deadline);
     } catch (const Php::Exception &error) {
         result.errorMessage = error.what();
     } catch (...) {
@@ -326,34 +369,107 @@ Php::Value Connection::publishWithResult(Php::Parameters &params)
     if (!params[0].isString()) {
         throw Php::Exception("resourceName must be a string");
     }
-    if (params.size() > 2 && !params[2].isNumeric()) {
-        throw Php::Exception("timeoutMs must be an integer");
-    }
-    const auto timeoutMs = params.size() > 2 ? params[2].numericValue() : defaultPublishTimeoutMs;
-    if (timeoutMs < 1 || timeoutMs > std::numeric_limits<int32_t>::max()) {
-        throw Php::Exception("timeoutMs must be between 1 and 2147483647 milliseconds");
-    }
+    const auto timeoutMs = publishTimeout(params);
     const std::string resourceName = params[0].stringValue();
     const Php::Value messageId = message.ensureMessageId();
-    const PublishResult result = publishMessage(resourceName, message, timeoutMs);
+    return publishResponse(publishMessage(resourceName, message, timeoutMs), messageId);
+}
 
-    const char *outcome = "unknown";
-    switch (result.outcome) {
-        case PublishOutcome::Accepted: outcome = "accepted"; break;
-        case PublishOutcome::NotAccepted: outcome = "not-accepted"; break;
-        case PublishOutcome::Failed: outcome = "failed"; break;
-        case PublishOutcome::Unknown: break;
+Php::Value Connection::publishBulkWithResult(Php::Parameters &params)
+{
+    ensureCanPublish();
+    if (params.size() < 2 || !params[1].isArray()) {
+        throw Php::Exception("messages must be a list of Azure\\uAMQP\\Message objects");
     }
+    if (!params[0].isString()) {
+        throw Php::Exception("resourceName must be a string");
+    }
+    const std::string resourceName = params[0].stringValue();
+    if (resourceName.empty() || resourceName.find('\0') != std::string::npos) {
+        throw Php::Exception("resourceName must be nonempty and contain no null bytes");
+    }
+    const auto timeoutMs = publishTimeout(params);
+    const Php::Value &input = params[1];
+    if (input.size() > maxBulkMessages) {
+        throw Php::Exception("messages must contain at most 1000 items");
+    }
+    std::vector<Message *> messages;
+    messages.reserve(input.size());
+    for (const auto &entry : input) {
+        if (!entry.first.isNumeric() || entry.first.numericValue() != static_cast<int64_t>(messages.size())) {
+            throw Php::Exception("messages must be a zero-based list in index order");
+        }
+        messages.push_back(&requireMessage(entry.second));
+    }
+
+    // Keep references to the PHP-owned messages and prepare identities before opening the link.
+    std::vector<Php::Value> messageIds;
+    messageIds.reserve(messages.size());
+    for (Message *message : messages) {
+        messageIds.push_back(message->ensureMessageId());
+    }
+
+    const auto outcomes = publishBulk(resourceName, messages, timeoutMs);
+    const PublishResult notSubmitted{PublishOutcome::Failed, nullptr, "not-submitted", "",
+                                     "The bulk send stopped before this message was submitted"};
+    Php::Array results;
+    int publishedCount = 0;
+    for (size_t index = 0; index < messages.size(); ++index) {
+        const auto &outcome = index < outcomes.size() ? outcomes[index] : notSubmitted;
+        Php::Array item = publishResponse(outcome, messageIds[index]);
+        const int inputIndex = static_cast<int>(index);
+        item["inputIndex"] = inputIndex;
+        results[inputIndex] = item;
+        if (outcome.outcome == PublishOutcome::Accepted) {
+            ++publishedCount;
+        }
+    }
+
     Php::Array response;
     response["transport"] = "amqp";
-    response["messageId"] = messageId;
-    response["outcome"] = outcome;
-    response["disposition"] = result.disposition == nullptr ? Php::Value() : Php::Value(result.disposition);
-    response["publishedCount"] = result.outcome == PublishOutcome::Accepted ? 1 : 0;
-    response["errorCode"] = result.errorCode == nullptr ? Php::Value() : Php::Value(result.errorCode);
-    response["errorCondition"] = result.errorCondition.empty() ? Php::Value() : Php::Value(result.errorCondition);
-    response["errorMessage"] = result.errorMessage.empty() ? Php::Value() : Php::Value(result.errorMessage);
+    response["publishedCount"] = publishedCount;
+    response["results"] = results;
     return response;
+}
+
+std::vector<PublishResult> Connection::publishBulk(const std::string &resourceName,
+                                                   const std::vector<Message *> &messages, int64_t timeoutMs)
+{
+    if (messages.empty()) {
+        return {};
+    }
+    std::vector<PublishResult> outcomes;
+    outcomes.reserve(messages.size());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    try {
+        try {
+            connect();
+        } catch (const Php::Exception &) {
+            outcomes.push_back({PublishOutcome::Failed, nullptr, "connection-setup-failed", "",
+                                "Could not initialize the AMQP connection"});
+        }
+        if (outcomes.empty()) {
+            Producer producer(*session, resourceName);
+            for (Message *message : messages) {
+                if (!outcomes.empty() && std::chrono::steady_clock::now() >= deadline) {
+                    break;
+                }
+                outcomes.push_back(producer.publish(message->getMessageHandler(), deadline));
+                const auto outcome = outcomes.back().outcome;
+                if (outcome == PublishOutcome::Unknown || outcome == PublishOutcome::Failed || !producer.isOpen()) {
+                    break;
+                }
+            }
+        }
+    } catch (...) {
+        try {
+            close();
+        } catch (...) {
+        }
+        throw;
+    }
+    close();
+    return outcomes;
 }
 
 void Connection::setCallback(Php::Parameters& params)
