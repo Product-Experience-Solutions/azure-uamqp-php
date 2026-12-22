@@ -29,11 +29,18 @@ jobs:
       - name: Validate compose configuration
         run: docker compose config
 
-      - name: Run end-to-end flow
+      - name: Build extension and run receiver credit tests
+        run: docker compose build phuamqp
+
+      - name: Run native and package version tests
+        run: docker compose run --rm --no-deps phuamqp make test test-versioning
+
+      - name: Check that PHP loads the extension
+        run: docker compose run --rm --no-deps phuamqp bash /workspace/quick-check.sh
+
+      - name: Run PHP and Service Bus integration tests
         run: |
-          docker compose build phuamqp
           docker compose up -d phuamqp-servicebus-emulator phuamqp-mssql
-          docker compose run --rm --no-deps phuamqp make test test-versioning
           docker compose run --rm --no-deps phuamqp /bin/bash /workspace/scripts/run-e2e.sh
 
       - name: Show compose logs on failure

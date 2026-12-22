@@ -22,7 +22,7 @@ TEST_LINKER_DEPENDENCIES = -luamqp -laziotsharedutil -luuid
 RM =   rm -f
 CP =   cp -f
 
-SOURCES = $(wildcard *.cpp)
+SOURCES = $(wildcard src/*.cpp)
 OBJECTS = $(SOURCES:%.cpp=%.o)
 DEPENDENCIES = $(OBJECTS:%.o=%.d)
 TEST_BINARY = tests/amqp-value-body-decoder-test
@@ -42,8 +42,8 @@ ${EXTENSION}: ${OBJECTS}
 ${OBJECTS}: %.o: %.cpp
 	${COMPILER} ${CPPFLAGS} ${COMPILER_FLAGS} $@ $<
 
-main.o: VERSION scripts/version.sh
-main.o: override CPPFLAGS += -DPHUAMQP_VERSION='"${PHUAMQP_VERSION}"'
+src/main.o: VERSION scripts/version.sh
+src/main.o: override CPPFLAGS += -DPHUAMQP_VERSION='"${PHUAMQP_VERSION}"'
 
 test: ${TEST_BINARY} ${TEST_METADATA_BINARY} ## run native regression tests
 	./${TEST_BINARY}
@@ -59,11 +59,11 @@ test-credit: ${TEST_CREDIT_BINARY} ## verify manual receiver credit and drain in
 ${TEST_CREDIT_BINARY}: tests/LinkReceiverCreditTest.c ${UAMQP_SOURCE_DIR}/src/link.c ${UAMQP_SOURCE_DIR}/inc/azure_uamqp_c/link.h patches/azure-uamqp-c-manual-receiver-credit.patch
 	${CC} -Wall -O2 -I${UAMQP_SOURCE_DIR} -I${UAMQP_SOURCE_DIR}/inc -I/usr/local/include -I/usr/local/include/c_logging/v2 -I/usr/local/include/azureiot -I/usr/local/include/macro_utils -I/usr/local/include/umock_c $< -L/usr/local/lib -o $@ ${TEST_LINKER_DEPENDENCIES} -lc_logging_v2
 
-${TEST_BINARY}: tests/AmqpValueBodyDecoderTest.cpp AmqpValueBodyDecoder.cpp AmqpValueBodyDecoder.h
-	${COMPILER} -Wall -O2 -std=c++11 -I. -I/usr/local/include -I/usr/local/include/c_logging/v2 -I/usr/local/include/azureiot -I/usr/local/include/macro_utils -I/usr/local/include/umock_c $< AmqpValueBodyDecoder.cpp -L/usr/local/lib -o $@ ${TEST_LINKER_DEPENDENCIES}
+${TEST_BINARY}: tests/AmqpValueBodyDecoderTest.cpp src/AmqpValueBodyDecoder.cpp src/AmqpValueBodyDecoder.h
+	${COMPILER} -Wall -O2 -std=c++11 -Isrc -I/usr/local/include -I/usr/local/include/c_logging/v2 -I/usr/local/include/azureiot -I/usr/local/include/macro_utils -I/usr/local/include/umock_c $< src/AmqpValueBodyDecoder.cpp -L/usr/local/lib -o $@ ${TEST_LINKER_DEPENDENCIES}
 
-${TEST_METADATA_BINARY}: tests/AmqpValueDecoderTest.cpp AmqpValueDecoder.cpp AmqpValueDecoder.h
-	${COMPILER} -Wall -O2 -std=c++11 -I. -I/usr/local/include -I/usr/local/include/c_logging/v2 -I/usr/local/include/azureiot -I/usr/local/include/macro_utils -I/usr/local/include/umock_c $< AmqpValueDecoder.cpp -L/usr/local/lib -o $@ ${TEST_LINKER_DEPENDENCIES}
+${TEST_METADATA_BINARY}: tests/AmqpValueDecoderTest.cpp src/AmqpValueDecoder.cpp src/AmqpValueDecoder.h
+	${COMPILER} -Wall -O2 -std=c++11 -Isrc -I/usr/local/include -I/usr/local/include/c_logging/v2 -I/usr/local/include/azureiot -I/usr/local/include/macro_utils -I/usr/local/include/umock_c $< src/AmqpValueDecoder.cpp -L/usr/local/lib -o $@ ${TEST_LINKER_DEPENDENCIES}
 
 help: ## shows help
 	@echo "\033[33mUsage:\033[0m\n  make [target] [arg=\"val\"...]\n\n\033[33mTargets:\033[0m"

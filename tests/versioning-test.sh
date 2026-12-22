@@ -61,9 +61,9 @@ assert_package_version() {
 }
 
 # Copy only build inputs; never modify the checkout or its installed extension.
-mkdir -p "${TEST_ROOT}/scripts" "${TEST_ROOT}/packaging" "${TEST_ROOT}/tests"
-cp "${PROJECT_ROOT}/Makefile" "${PROJECT_ROOT}/VERSION" \
-  "${PROJECT_ROOT}/"*.cpp "${PROJECT_ROOT}/"*.h "${TEST_ROOT}/"
+mkdir -p "${TEST_ROOT}/scripts" "${TEST_ROOT}/packaging" "${TEST_ROOT}/src" "${TEST_ROOT}/tests"
+cp "${PROJECT_ROOT}/Makefile" "${PROJECT_ROOT}/VERSION" "${TEST_ROOT}/"
+cp "${PROJECT_ROOT}/src/"*.cpp "${PROJECT_ROOT}/src/"*.h "${TEST_ROOT}/src/"
 cp "${PROJECT_ROOT}/scripts/version.sh" "${TEST_ROOT}/scripts/"
 cp "${PROJECT_ROOT}/packaging/build-deb.sh" "${TEST_ROOT}/packaging/"
 cp "${PROJECT_ROOT}/tests/"*.cpp "${TEST_ROOT}/tests/"

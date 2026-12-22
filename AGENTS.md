@@ -27,7 +27,9 @@ PHP-visible classes: `Azure\uAMQP\Connection` and `Azure\uAMQP\Message`.
 
 ## Source layout
 
-- `main.cpp` — extension entry point (`get_module`); registers PHP classes/methods here.
+Native implementation files and their private headers live together in `src/`.
+
+- `src/main.cpp` — extension entry point (`get_module`); registers PHP classes/methods here.
 - `Connection.{h,cpp}` — AMQP connection lifecycle (connect, publish, consume, close), wraps
   `CONNECTION_HANDLE`, TLS/SASL/socket IO setup.
 - `Session.{h,cpp}`, `Consumer.{h,cpp}`, `Producer.{h,cpp}` — session/link management, message
@@ -83,7 +85,7 @@ compiled library rather than a typical app.
 ## Conventions
 
 - C++14, extension code uses PHP-CPP types (`Php::Parameters`, `Php::Value`, `Php::ByVal`, etc.).
-  Method signatures/parameter types are declared centrally in `main.cpp`'s `get_module()` — when
+  Method signatures/parameter types are declared centrally in `src/main.cpp`'s `get_module()` — when
   adding/changing a PHP-exposed method, update both the class implementation and this
   registration.
 - Class headers guard raw uAMQP C handles (`CONNECTION_HANDLE`, `XIO_HANDLE`, etc.) behind the

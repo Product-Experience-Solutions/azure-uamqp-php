@@ -38,7 +38,7 @@ debugging/                         Standalone diagnostic programs
 | [Installation guide](../docs/INSTALL.md) | Building, configuring, installing, or debugging the extension |
 | [Release guide](../docs/RELEASING.md) and [VERSION](../VERSION) | Updating and verifying the extension and package version |
 | [setup.sh](../setup.sh) and [Makefile](../Makefile) | Checking the authoritative build and link commands |
-| [main.cpp](../main.cpp) | Changing PHP-visible class or method registrations |
+| [main.cpp](../src/main.cpp) | Changing PHP-visible class or method registrations |
 | [docker-compose.yml](../docker-compose.yml) | Preparing the development container and broker emulator |
 | [End-to-end workflow](../.github/workflows/e2e.yml) and [runner](../scripts/run-e2e.sh) | Checking the CI validation flow and emulator prerequisites |
 | [Module smoke check](../quick-check.sh) | Verifying that PHP can load the installed module |

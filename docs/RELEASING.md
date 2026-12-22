@@ -37,7 +37,7 @@ PHP and checks its version before packaging. Rebuild if it reports a version dif
 `VERSION`. Package-only environment overrides are not used.
 
 For builds without Docker, follow [INSTALL.md](INSTALL.md). Make reads `VERSION` when compiling
-`main.cpp` and rebuilds that object when the file changes. The secondary CMake configuration
+`src/main.cpp` and rebuilds that object when the file changes. The secondary CMake configuration
 reads the same version and reconfigures when it changes.
 
 An application must load the newly installed binary to report the new version; restart existing

@@ -11,21 +11,21 @@ project(php_uamqp VERSION "${PHUAMQP_VERSION}")
 
 set(CMAKE_CXX_STANDARD 14)
 
-include_directories(.)
-
 add_executable(php_uamqp
-        AmqpValueBodyDecoder.cpp
-        AmqpValueBodyDecoder.h
-        Connection.cpp
-        Connection.h
-        Consumer.cpp
-        Consumer.h
-        main.cpp
-        Message.cpp
-        Message.h
-        Producer.cpp
-        Producer.h
-        Session.cpp
-        Session.h)
+        src/AmqpValueBodyDecoder.cpp
+        src/AmqpValueBodyDecoder.h
+        src/AmqpValueDecoder.cpp
+        src/AmqpValueDecoder.h
+        src/Connection.cpp
+        src/Connection.h
+        src/Consumer.cpp
+        src/Consumer.h
+        src/main.cpp
+        src/Message.cpp
+        src/Message.h
+        src/Producer.cpp
+        src/Producer.h
+        src/Session.cpp
+        src/Session.h)
 
 target_compile_definitions(php_uamqp PRIVATE PHUAMQP_VERSION="${PHUAMQP_VERSION}")
