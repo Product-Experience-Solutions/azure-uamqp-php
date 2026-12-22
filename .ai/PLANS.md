@@ -2,7 +2,7 @@
 
 An execution plan records the outcome, implementation approach, progress, and evidence for a long or complex task. Write it so another agent or maintainer can resume with only this repository and the plan, without access to the original conversation.
 
-This file defines the planning convention and template. Individual task plans live under `.ai/projects/`. Follow the repository's [AGENTS.md](../AGENTS.md); a plan does not grant permission to commit, publish a release, install into an external application, or expand the requested scope.
+This file defines the planning convention and template. Feature plans live in `spec/<feature-slug>/plan.md`. Follow the repository's [AGENTS.md](../AGENTS.md). A plan does not grant permission to commit, publish a release, install into an external application, or expand the requested scope.
 
 ## When to use a plan
 
@@ -12,11 +12,7 @@ Inspect the relevant code and existing notes first. Continue an existing plan fo
 
 ## Where plans live
 
-Use `.ai/projects/<project>/tasks/<descriptive-task-name>.md`, with lowercase, hyphen-separated names. For example, a future message-decoding task could use `.ai/projects/message-decoding/tasks/decode-binary-message-bodies.md`. Each task has one authoritative plan containing its progress and decisions.
-
-Use `.ai/projects/<project>/README.md` for shared project context and links when needed. Supporting design or maintainer notes can sit beside that overview. Create directories only when they have useful content. See [the documentation map](README.md) for the full layout.
-
-Retain completed plans and their outcomes. When a task directory becomes crowded, completed plans can move to `.ai/projects/<project>/archive/`; update incoming links and relative links inside the moved files. Promote reusable knowledge into maintained documentation or a relevant skill before archiving. Archived plans are historical evidence, not current instructions.
+Use `spec/<feature-slug>/plan.md` as the authoritative execution plan for each feature. Keep the brief, requirements, validation, and supporting notes beside it. Retain the completed plan and its outcomes in the feature directory. See [the documentation map](README.md) for the layout.
 
 These paths are relative to the extension repository, including when it is checked out inside PXH. Plans must also work in a standalone checkout. If work spans PXH and the extension, identify the two repository roots and their separate changes and validation explicitly.
 

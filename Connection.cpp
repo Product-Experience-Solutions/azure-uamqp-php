@@ -21,6 +21,7 @@
 
 namespace
 {
+    constexpr int64_t defaultPublishTimeoutMs = 10000;
     FILE* debugLogFile = NULL;
     unsigned long connectionSequence = 0;
 
@@ -33,6 +34,18 @@ namespace
     void onIoError(void *context)
     {
         static_cast<Connection *>(context)->handleIoError();
+    }
+
+    Message &publishMessageArgument(const Php::Parameters &params)
+    {
+        if (params.size() < 2 || !params[1].instanceOf("Azure\\uAMQP\\Message")) {
+            throw Php::Exception("message must be an Azure\\uAMQP\\Message");
+        }
+        Message *message = params[1].implementation<Message>();
+        if (message == nullptr) {
+            throw Php::Exception("Could not access the native AMQP message");
+        }
+        return *message;
     }
 
     int debugFileSinkInit()
@@ -191,6 +204,7 @@ void Connection::connect()
 
     closeRequested = false;
     ioError = false;
+    connectionFailed = false;
     connectionId = std::to_string(getpid()) + "-" + std::to_string(++connectionSequence);
 
     bool useAuth = !keyName.empty() && !key.empty();
@@ -199,13 +213,8 @@ void Connection::connect()
     // when tracing is disabled. Debug controls wire tracing, not logger lifetime.
     ensureLoggerConfigured();
 
-    if (platform_init() == 0)
-    {
+    if (platform_init() == 0) {
         platformInitialized = true;
-    }
-    else
-    {
-        //throw Php::Exception("Could not run platform_init");
     }
 
     if (useTls)
@@ -221,28 +230,30 @@ void Connection::connect()
         socket_io = xio_create(socketio_get_interface_description(), &socketio_config);
     }
 
+    XIO_HANDLE transport = useTls ? tls_io : socket_io;
+    if (transport == NULL) {
+        throw Php::Exception("Could not create AMQP transport I/O");
+    }
     if (useAuth)
     {
         sasl_plain_config = {keyName.c_str(), key.c_str(), NULL};
         /* create SASL PLAIN handler */
         sasl_mechanism_handle = saslmechanism_create(saslplain_get_interface(), &sasl_plain_config);
-        /* create the SASL client IO using the TLS IO or SOCKET OI */
-        if (useTls)
-        {
-            sasl_io_config.underlying_io = tls_io;
+        if (sasl_mechanism_handle == NULL) {
+            throw Php::Exception("Could not create the AMQP authentication mechanism");
         }
-        else
-        {
-            sasl_io_config.underlying_io = socket_io;
-        }
+        sasl_io_config.underlying_io = transport;
         sasl_io_config.sasl_mechanism = sasl_mechanism_handle;
         sasl_io = xio_create(saslclientio_get_interface_description(), &sasl_io_config);
+        if (sasl_io == NULL) {
+            throw Php::Exception("Could not create AMQP authentication I/O");
+        }
+        transport = sasl_io;
     }
 
     /* create the connection */
-    XIO_HANDLE transport = useAuth ? sasl_io : (useTls ? tls_io : socket_io);
     connection = connection_create2(transport, host.c_str(), connectionId.c_str(), NULL, NULL,
-        NULL, NULL, onIoError, this);
+        onConnectionState, this, onIoError, this);
     if (connection == NULL)
     {
         throw Php::Exception("Could not create connection");
@@ -258,15 +269,91 @@ void Connection::connect()
     isConnected = true;
 }
 
-void Connection::publish(Php::Parameters& params)
+void Connection::onConnectionState(void *context, CONNECTION_STATE state, CONNECTION_STATE) noexcept
 {
-    connect();
+    if (state == CONNECTION_STATE_ERROR || state == CONNECTION_STATE_END || state == CONNECTION_STATE_DISCARDING) {
+        static_cast<Connection *>(context)->connectionFailed = true;
+    }
+}
 
-    std::string resourceName = params[0].stringValue();
-    Message* message = (Message*)params[1].implementation();
+void Connection::ensureCanPublish() const
+{
+    if (doingWork || receiverRunActive || closing) {
+        throw Php::Exception("Cannot publish while a receiver callback loop or connection shutdown is active");
+    }
+}
 
-    Producer producer(session, resourceName);
-    producer.publish(message);
+PublishResult Connection::publishMessage(const std::string &resourceName, Message &message, int64_t timeoutMs)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    PublishResult result{PublishOutcome::Failed, nullptr, "connection-setup-failed", "", ""};
+    try {
+        connect();
+        Producer producer(*session);
+        result = producer.publish(resourceName, message.getMessageHandler(), deadline);
+    } catch (const Php::Exception &error) {
+        result.errorMessage = error.what();
+    } catch (...) {
+        try {
+            close();
+        } catch (...) {
+        }
+        throw;
+    }
+    close();
+    return result;
+}
+
+void Connection::publish(Php::Parameters &params)
+{
+    ensureCanPublish();
+    Message &message = publishMessageArgument(params);
+    const std::string resourceName = params[0].stringValue();
+    const PublishResult result = publishMessage(resourceName, message, defaultPublishTimeoutMs);
+    if (result.outcome != PublishOutcome::Accepted) {
+        std::string error = result.errorMessage;
+        if (!result.errorCondition.empty()) {
+            error += " (" + result.errorCondition + ")";
+        }
+        throw Php::Exception(error);
+    }
+}
+
+Php::Value Connection::publishWithResult(Php::Parameters &params)
+{
+    ensureCanPublish();
+    Message &message = publishMessageArgument(params);
+    if (!params[0].isString()) {
+        throw Php::Exception("resourceName must be a string");
+    }
+    if (params.size() > 2 && !params[2].isNumeric()) {
+        throw Php::Exception("timeoutMs must be an integer");
+    }
+    const auto timeoutMs = params.size() > 2 ? params[2].numericValue() : defaultPublishTimeoutMs;
+    if (timeoutMs < 1 || timeoutMs > std::numeric_limits<int32_t>::max()) {
+        throw Php::Exception("timeoutMs must be between 1 and 2147483647 milliseconds");
+    }
+    const std::string resourceName = params[0].stringValue();
+    const Php::Value messageId = message.ensureMessageId();
+    const PublishResult result = publishMessage(resourceName, message, timeoutMs);
+
+    const char *outcome = "unknown";
+    switch (result.outcome) {
+        case PublishOutcome::Accepted: outcome = "accepted"; break;
+        case PublishOutcome::NotAccepted: outcome = "not-accepted"; break;
+        case PublishOutcome::Failed: outcome = "failed"; break;
+        case PublishOutcome::Unknown: break;
+    }
+    Php::Array response;
+    response["transport"] = "amqp";
+    response["messageId"] = messageId;
+    response["outcome"] = outcome;
+    response["disposition"] = result.disposition == nullptr ? Php::Value() : Php::Value(result.disposition);
+    response["publishedCount"] = result.outcome == PublishOutcome::Accepted ? 1 : 0;
+    response["errorCode"] = result.errorCode == nullptr ? Php::Value() : Php::Value(result.errorCode);
+    response["errorCondition"] = result.errorCondition.empty() ? Php::Value() : Php::Value(result.errorCondition);
+    response["errorMessage"] = result.errorMessage.empty() ? Php::Value() : Php::Value(result.errorMessage);
+    return response;
 }
 
 void Connection::setCallback(Php::Parameters& params)
@@ -456,6 +543,11 @@ bool Connection::isDoingWork() const
 bool Connection::hasIoError() const
 {
     return ioError;
+}
+
+bool Connection::hasConnectionFailed() const
+{
+    return ioError || connectionFailed;
 }
 
 void Connection::handleIoError()

@@ -1,96 +1,204 @@
 #include "Producer.h"
-#include "azure_c_shared_utility/platform.h"
-#include "azure_c_shared_utility/tlsio.h"
-#include "azure_c_shared_utility/socketio.h"
-#include "azure_uamqp_c/uamqp.h"
+#include "AmqpValueDecoder.h"
+#include "Connection.h"
 #include "Session.h"
-#include "Message.h"
+#include <cstring>
+#include <thread>
 
-static unsigned int sent_messages = 0;
-static bool producerStopRunning = false;
-std::string producerExceptionMessage = "";
-
-static void on_link_detach_received_producer(void* context, ERROR_HANDLE error)
+namespace
 {
-    (void)error;
-    const char* condition = NULL;
-    const char* description = NULL;
-    error_get_condition(error, &condition);
-    error_get_description(error, &description);
-    producerExceptionMessage += "(" + std::string(condition) + ") " + std::string(description);
-    producerStopRunning = true;
-}
+    using Clock = std::chrono::steady_clock;
 
-static void on_message_send_complete(void* context, MESSAGE_SEND_RESULT send_result, AMQP_VALUE delivery_state)
-{
-    (void)send_result;
-    (void)context;
-    (void)delivery_state;
-
-    sent_messages++;
-}
-
-Producer::Producer(Session *session, std::string resourceName)
-{
-    this->session = session;
-    this->resourceName = resourceName;
-
-    source = messaging_create_source("ingress");
-    target = messaging_create_target(("amqps://" + session->getConnection()->getHost() + "/" + resourceName).c_str());
-    link = link_create(session->getSessionHandler(), "sender-link", role_sender, source, target);
-    link_set_snd_settle_mode(link, sender_settle_mode_unsettled);
-    (void)link_set_max_message_size(link, 65536);
-    link_subscribe_on_link_detach_received(link, on_link_detach_received_producer, session);
-
-    amqpvalue_destroy(source);
-    amqpvalue_destroy(target);
-
-    /* create a message sender */
-    message_sender = messagesender_create(link, NULL, NULL);
-
-    if (message_sender == NULL) {
-        throw Php::Exception("Could not create message sender");
-    }
-
-    if (session->getConnection()->isDebugOn()) {
-        messagesender_set_trace(message_sender, true);
-    }
-}
-
-void Producer::publish(Message *message)
-{
-    MESSAGE_HANDLE msg = message->getMessageHandler();
-    sent_messages = 0;
-    producerStopRunning = false;
-    producerExceptionMessage.clear();
-
-    if (messagesender_open(message_sender) != 0) {
-        throw Php::Exception("Error creating messaging sender");
-    }
-
-    (void)messagesender_send_async(message_sender, msg, on_message_send_complete, msg, 10000);
-
-    while (!producerStopRunning)
+    AMQP_VALUE firstListItem(AMQP_VALUE value) noexcept
     {
-        session->getConnection()->doWork();
+        uint32_t count = 0;
+        if (value == nullptr || amqpvalue_get_type(value) != AMQP_TYPE_LIST ||
+            amqpvalue_get_list_item_count(value, &count) != 0 || count == 0) {
+            return nullptr;
+        }
+        return amqpvalue_get_list_item_in_place(value, 0);
+    }
 
-        if (sent_messages == 1)
-        {
-            break;
+    const char *rejectionCondition(AMQP_VALUE deliveryState) noexcept
+    {
+        // uAMQP supplies the outcome's inner list. A leading AMQP error
+        // identifies a standard rejected outcome with an error attached.
+        AMQP_VALUE error = firstListItem(deliveryState);
+        if (error == nullptr || (amqpvalue_get_type(error) != AMQP_TYPE_DESCRIBED &&
+                                 amqpvalue_get_type(error) != AMQP_TYPE_COMPOSITE)) {
+            return nullptr;
+        }
+        AMQP_VALUE descriptor = amqpvalue_get_inplace_descriptor(error);
+        if (descriptor == nullptr || !is_error_type_by_descriptor(descriptor)) {
+            return nullptr;
+        }
+        AMQP_VALUE conditionValue = firstListItem(amqpvalue_get_inplace_described_value(error));
+        const char *condition = nullptr;
+        if (conditionValue != nullptr && amqpvalue_get_type(conditionValue) == AMQP_TYPE_SYMBOL) {
+            amqpvalue_get_symbol(conditionValue, &condition);
+        }
+        return condition;
+    }
+}
+
+Producer::Producer(Session &session) : session(session)
+{
+}
+
+Producer::~Producer()
+{
+    if (connectionCloseSubscription != nullptr) {
+        connection_unsubscribe_on_connection_close_received(connectionCloseSubscription);
+    }
+    // Destroy the sender while this context and its link are still alive.
+    // uAMQP can invoke a pending send's callback during sender destruction.
+    if (sender != nullptr) {
+        messagesender_destroy(sender);
+    }
+    if (link != nullptr) {
+        link_destroy(link);
+    }
+}
+
+void Producer::rememberCondition(const char *condition) noexcept
+{
+    if (condition == nullptr || errorCondition[0] != '\0') {
+        return;
+    }
+    size_t length = 0;
+    for (; length < sizeof(errorCondition) && condition[length] != '\0'; ++length) {
+        const char c = condition[length];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == ':' || c == '-' || c == '_' || c == '.')) {
+            return;
         }
     }
-    // Message owns this handle; the sender retains its own copy while sending.
-    messagesender_destroy(message_sender);
-    link_destroy(link);
+    if (length > 0 && length < sizeof(errorCondition)) {
+        std::memcpy(errorCondition, condition, length);
+    }
+}
 
-    Connection *connection = (session != NULL) ? session->getConnection() : NULL;
-    if (connection != NULL) {
-        connection->close();
-    } else if (session != NULL) {
-        session->close();
+void Producer::onSendComplete(void *context, MESSAGE_SEND_RESULT result, AMQP_VALUE deliveryState) noexcept
+{
+    auto &producer = *static_cast<Producer *>(context);
+    if (producer.sendCompleted) {
+        return;
+    }
+    producer.sendCompleted = true;
+    producer.sendResult = result;
+    producer.hasPeerDisposition = deliveryState != nullptr;
+    if (result == MESSAGE_SEND_ERROR && deliveryState != nullptr) {
+        const char *condition = rejectionCondition(deliveryState);
+        producer.rejected = condition != nullptr;
+        producer.rememberCondition(condition);
+    }
+}
+
+void Producer::onSenderState(void *context, MESSAGE_SENDER_STATE state, MESSAGE_SENDER_STATE) noexcept
+{
+    static_cast<Producer *>(context)->senderState = state;
+}
+
+void Producer::onLinkDetach(void *context, ERROR_HANDLE error) noexcept
+{
+    auto &producer = *static_cast<Producer *>(context);
+    producer.linkDetached = true;
+    const char *condition = nullptr;
+    if (error != nullptr && error_get_condition(error, &condition) == 0) {
+        producer.rememberCondition(condition);
+    }
+}
+
+void Producer::onConnectionClose(void *context, ERROR_HANDLE error) noexcept
+{
+    auto &producer = *static_cast<Producer *>(context);
+    producer.connectionClosed = true;
+    const char *condition = nullptr;
+    if (error != nullptr && error_get_condition(error, &condition) == 0) {
+        producer.rememberCondition(condition);
+    }
+}
+
+PublishResult Producer::failure(bool submitted, const char *code, const char *message) const
+{
+    return {submitted ? PublishOutcome::Unknown : PublishOutcome::Failed, nullptr, code, errorCondition, message};
+}
+
+PublishResult Producer::publish(const std::string &resourceName, MESSAGE_HANDLE message, Clock::time_point deadline)
+{
+    Connection &connection = *session.getConnection();
+    {
+        OwnedAmqpValue source(messaging_create_source("ingress"), amqpvalue_destroy);
+        OwnedAmqpValue target(messaging_create_target(("amqps://" + connection.getHost() + "/" + resourceName).c_str()),
+                              amqpvalue_destroy);
+        if (source && target) {
+            link = link_create(session.getSessionHandler(), "sender-link", role_sender, source.get(), target.get());
+        }
+    }
+    if (link == nullptr || link_set_snd_settle_mode(link, sender_settle_mode_unsettled) != 0 ||
+        link_set_max_message_size(link, 65536) != 0 ||
+        link_subscribe_on_link_detach_received(link, onLinkDetach, this) == nullptr) {
+        return failure(false, "sender-setup-failed", "Could not configure AMQP sender link");
+    }
+    connectionCloseSubscription =
+        connection_subscribe_on_connection_close_received(connection.getConnectionHandler(), onConnectionClose, this);
+    if (connectionCloseSubscription == nullptr) {
+        return failure(false, "sender-setup-failed", "Could not observe AMQP connection closure");
+    }
+    sender = messagesender_create(link, onSenderState, this);
+    if (sender == nullptr) {
+        return failure(false, "sender-setup-failed", "Could not create AMQP message sender");
+    }
+    if (connection.isDebugOn()) {
+        messagesender_set_trace(sender, true);
+    }
+    if (messagesender_open(sender) != 0) {
+        return failure(false, "sender-open-failed", "Could not open AMQP message sender");
     }
 
-    if (!producerExceptionMessage.empty()) {
-        throw Php::Exception(producerExceptionMessage);
+    bool submitted = false;
+    for (;;) {
+        if (sendCompleted && hasPeerDisposition) {
+            if (sendResult == MESSAGE_SEND_OK) {
+                return {PublishOutcome::Accepted, "accepted", nullptr, "", ""};
+            }
+            if (sendResult == MESSAGE_SEND_ERROR) {
+                return {PublishOutcome::NotAccepted, rejected ? "rejected" : nullptr, "not-accepted",
+                        errorCondition, "The AMQP peer did not accept the message"};
+            }
+        }
+        if (linkDetached) {
+            return failure(submitted, "link-detached", "The AMQP sender link detached before the outcome was confirmed");
+        }
+        if (connectionClosed || connection.hasConnectionFailed()) {
+            return failure(submitted, "connection-closed", "The AMQP connection closed before the outcome was confirmed");
+        }
+        if (senderState == MESSAGE_SENDER_STATE_ERROR || senderState == MESSAGE_SENDER_STATE_IDLE) {
+            return failure(submitted, "sender-error", "The AMQP sender stopped before the outcome was confirmed");
+        }
+
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining.count() <= 0 || (sendCompleted && sendResult == MESSAGE_SEND_TIMEOUT)) {
+            return failure(submitted, "timeout", submitted ? "Timed out waiting for AMQP acceptance"
+                                                           : "Timed out opening the AMQP sender");
+        }
+        if (sendCompleted) {
+            return failure(submitted, "unconfirmed", "The AMQP send ended without a broker disposition");
+        }
+        if (!submitted && senderState == MESSAGE_SENDER_STATE_OPEN) {
+            submitted = true;
+            if (messagesender_send_async(sender, message, onSendComplete, this, remaining.count()) == nullptr &&
+                !sendCompleted) {
+                return failure(true, "submit-failed", "Could not submit the message to the AMQP sender");
+            }
+            continue;
+        }
+
+        const auto previousState = senderState;
+        connection.doWork();
+        if (!sendCompleted && senderState == previousState && !linkDetached && !connectionClosed &&
+            !connection.hasConnectionFailed()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 }

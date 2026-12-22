@@ -12,6 +12,7 @@ private:
     bool bodyDecoded = false;
     MESSAGE_HANDLE message;
     BINARY_DATA binary_data;
+    void setMessageIdString(const std::string &value);
 
 public:
     Message();
@@ -27,6 +28,7 @@ public:
     Php::Value getBody();
     Php::Value getBodyType();
     Php::Value getMessageId();
+    Php::Value ensureMessageId();
     void setMessageId(Php::Parameters &params);
     Php::Value getDeliveryCount();
     Php::Value getApplicationProperty(Php::Parameters &params);

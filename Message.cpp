@@ -2,6 +2,7 @@
 #include "AmqpValueBodyDecoder.h"
 #include "AmqpValueDecoder.h"
 #include <exception>
+#include <uuid/uuid.h>
 
 static const char* body_type_name(MESSAGE_BODY_TYPE body_type)
 {
@@ -354,6 +355,25 @@ Php::Value Message::getMessageId()
 
 void Message::setMessageId(Php::Parameters &params)
 {
+    setMessageIdString(params[0].stringValue());
+}
+
+Php::Value Message::ensureMessageId()
+{
+    Php::Value id = getMessageId();
+    if (!id.isNull()) {
+        return id;
+    }
+    uuid_t generated;
+    char text[37];
+    uuid_generate_random(generated);
+    uuid_unparse_lower(generated, text);
+    setMessageIdString(text);
+    return std::string(text);
+}
+
+void Message::setMessageIdString(const std::string &value)
+{
     PROPERTIES_HANDLE properties = NULL;
     if (message_get_properties(message, &properties) != 0) {
         throw Php::Exception("Could not read AMQP message properties");
@@ -372,7 +392,7 @@ void Message::setMessageId(Php::Parameters &params)
         }
         ownedProperties.reset(independentProperties);
     }
-    OwnedAmqpValue id(amqpvalue_create_string(params[0].stringValue().c_str()), amqpvalue_destroy);
+    OwnedAmqpValue id(amqpvalue_create_string(value.c_str()), amqpvalue_destroy);
     if (!ownedProperties || !id || properties_set_message_id(ownedProperties.get(), id.get()) != 0 ||
         message_set_properties(message, ownedProperties.get()) != 0) {
         throw Php::Exception("Could not set AMQP message ID");

@@ -9,6 +9,8 @@
 
 class Session;
 class Consumer;
+class Message;
+struct PublishResult;
 
 class Connection : public Php::Base
 {
@@ -26,6 +28,7 @@ private:
     bool receiverRunActive = false;
     bool closing = false;
     bool ioError = false;
+    bool connectionFailed = false;
     std::string connectionId;
 
     Session *session = NULL;
@@ -42,12 +45,17 @@ private:
     SASL_MECHANISM_HANDLE sasl_mechanism_handle = NULL;
     XIO_HANDLE tls_io = NULL;
 
+    static void onConnectionState(void *context, CONNECTION_STATE state, CONNECTION_STATE previous) noexcept;
+    void ensureCanPublish() const;
+    PublishResult publishMessage(const std::string &resourceName, Message &message, int64_t timeoutMs);
+
 public:
     Connection();
     virtual ~Connection();
 
     void __construct(Php::Parameters &params);
     void publish(Php::Parameters &params);
+    Php::Value publishWithResult(Php::Parameters &params);
     void setCallback(Php::Parameters &params);
     void consume();
     Php::Value wasCloseRequested();
@@ -61,6 +69,7 @@ public:
     bool isDebugOn();
     bool isDoingWork() const;
     bool hasIoError() const;
+    bool hasConnectionFailed() const;
     void handleIoError();
     void trace(const std::string &event, const std::string &fields = "") const;
     static std::string quote(const std::string &value);

@@ -36,7 +36,10 @@ function publishMessages(string $prefix, int $count): array
         $message = new Message('synthetic:' . $id);
         $message->setMessageId($id);
         $message->setApplicationProperty('regression', 'S', $prefix);
-        $sender->publish('test-queue', $message);
+        $result = $sender->publishWithResult('test-queue', $message);
+        check($result['messageId'] === $id && $result['publishedCount'] === 1 &&
+            $result['outcome'] === 'accepted' && $result['disposition'] === 'accepted',
+            'Service Bus must confirm the publish with the outgoing message ID');
     }
     $sender->close();
     return $ids;

@@ -36,6 +36,21 @@ The script automates the complete build and install process:
 
 The supported environment variables and their defaults are documented in [`INSTALL.md`](./docs/INSTALL.md).
 
+## Publishing with a result
+
+`Connection::publishWithResult($resourceName, $message, $timeoutMs = 10000)` sends one AMQP message and returns an array. It uses the message's existing ID or assigns a UUID string on the supplied `Message` so later attempts with that object carry the same ID.
+
+| Field | Meaning |
+| --- | --- |
+| `transport`, `messageId` | `amqp` and the outgoing message ID. |
+| `outcome` | `accepted` for explicit broker acceptance, `not-accepted` for a non-accepting peer disposition, `failed` for a failure before submission, or `unknown` when an attempted delivery lacks a definitive disposition. |
+| `disposition`, `publishedCount` | The precise disposition when available, otherwise `null`. The confirmed count is 1 for an accepted send and 0 otherwise. |
+| `errorCode`, `errorCondition`, `errorMessage` | An extension error code, a bounded AMQP condition symbol when available, and locally generated error text. Successful results carry `null` in these fields. |
+
+`timeoutMs` is a positive integer in milliseconds, up to 2,147,483,647. A single deadline covers sender opening and the wait for broker acceptance. Blocking system calls and connection teardown can add to elapsed time. Each call makes one attempt. An `unknown` outcome means the broker may already have the message.
+
+`Connection::publish($resourceName, $message)` retains its two arguments and returns void on accepted sends. It throws on unaccepted or unconfirmed sends.
+
 ## Receiving safely
 
 `Connection::setCallback($resource, $onMessage, $loop, $maxLinkCredit)` accepts an optional positive

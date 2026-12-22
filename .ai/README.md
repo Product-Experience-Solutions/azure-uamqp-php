@@ -1,10 +1,10 @@
 # Agent documentation map
 
-Start with this repository's [AGENTS.md](../AGENTS.md). This directory holds agent reference material and persistent task plans for the Azure uAMQP PHP extension, including when the repository is checked out independently of PXH.
+Start with this repository's [AGENTS.md](../AGENTS.md). This directory holds shared agent reference material for the Azure uAMQP PHP extension. Each feature keeps its execution plan and other working documents together under `spec/`.
 
 ## Organization
 
-Use the following structure for new work. Project, archive, and skill directories are conventions to create when needed; they do not all exist yet.
+Use this structure for new work.
 
 ```text
 AGENTS.md                          Repository rules and entry points
@@ -12,14 +12,12 @@ AGENTS.md                          Repository rules and entry points
   README.md                        This documentation map
   PLANS.md                         Planning rules and task-plan skeleton
   <topic>-context.md               Shared agent reference material, if needed
-  projects/
-    <project>/
-      README.md                    Project overview and links
-      <topic>.md                   Shared design or maintainer notes
-      tasks/
-        <task>.md                  One living execution plan per task
-      archive/
-        <completed-task>.md        Completed plans and outcomes
+spec/
+  <feature-slug>/
+    <feature-slug>.md              Feature brief
+    requirements.md               Requirements and acceptance criteria
+    plan.md                       Implementation, progress, and decisions
+    validation.md                 Validation evidence
 .agents/
   skills/
     <skill>/SKILL.md               Reusable procedures, when needed
@@ -49,7 +47,7 @@ debugging/                         Standalone diagnostic programs
 
 ## Keeping context useful
 
-Use descriptive task filenames and keep one authoritative plan per task under `.ai/projects/<project>/tasks/`. Maintain it across milestones and sessions, following [PLANS.md](PLANS.md). Retain completed plans and their outcomes; use the project's `archive/` directory when useful.
+Maintain the feature's `plan.md` across milestones and sessions, following [PLANS.md](PLANS.md). Keep the completed plan, validation evidence, and supporting notes in the feature directory.
 
 Keep durable API, setup, and usage documentation in `docs/`; link to it from plans instead of copying it. Add shared context files only when they explain something not already documented. Keep source code, permanent tests, and executable tools in their existing locations, and keep generated binaries and large logs outside `.ai/`.
 

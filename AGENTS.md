@@ -5,9 +5,10 @@ Guidance for AI coding agents working in this repository.
 ## Planning and working agreements
 
 - For long tasks, significant refactors, changes across native and PHP layers, or substantial
-  unknowns, read [`.ai/PLANS.md`](.ai/PLANS.md) and create or continue an execution plan under
-  `.ai/projects/<project>/tasks/<task>.md`. Keep progress, decisions, validation evidence, and
-  the next action current across sessions. Small, straightforward edits need no separate plan.
+  unknowns, read [`.ai/PLANS.md`](.ai/PLANS.md) and create or continue the execution plan in
+  `spec/<feature-slug>/plan.md`. Keep decisions, progress, and the next action there. Record
+  validation evidence in `validation.md` beside the plan. Small, straightforward edits need no
+  separate plan. Keep all working documentation for a feature in its spec directory.
 - Use [`.ai/README.md`](.ai/README.md) to find planning guidance and reference material.
   Paths in these documents are relative to this extension repository, including in a
   standalone checkout outside PXH.

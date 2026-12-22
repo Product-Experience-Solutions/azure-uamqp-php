@@ -28,6 +28,11 @@ extern "C" {
             Php::ByVal("resourceName", Php::Type::String),
             Php::ByVal("message", "Azure\\uAMQP\\Message")
         });
+        connection.method<&Connection::publishWithResult>("publishWithResult", {
+            Php::ByVal("resourceName", Php::Type::String),
+            Php::ByVal("message", "Azure\\uAMQP\\Message"),
+            Php::ByVal("timeoutMs", Php::Type::Numeric, false)
+        });
         connection.method<&Connection::setCallback>("setCallback", {
             Php::ByVal("resourceName", Php::Type::String),
             Php::ByVal("callback", Php::Type::Callable),
