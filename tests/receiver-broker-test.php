@@ -71,16 +71,34 @@ try {
     check(receiveBatch($receiver, 1) === [], 'Test queue must initially be empty');
     $run = 'receiver-' . bin2hex(random_bytes(6));
     $bulkSender = connection(false);
-    $expectedBodies = [];
+    $expectedMessages = [];
     for ($batchIndex = 0; $batchIndex < 2; ++$batchIndex) {
         $messages = [];
         for ($index = 0; $index < 50; ++$index) {
+            $sequence = $batchIndex * 50 + $index;
             $id = "{$run}-bulk-{$batchIndex}-{$index}";
             $body = json_encode(['sku' => $id, 'description' => str_repeat('OF001 fixture ', 48)], JSON_THROW_ON_ERROR);
+            $correlationId = $id . '-correlation';
+            $subject = 'Synthetic product change ' . $sequence;
+            $contentType = $sequence % 2 === 0 ? 'application/json' : 'application/x-of001';
+            $properties = [
+                'MessageType' => ['S', 'Product-' . $sequence],
+                'Priority' => ['I', -402 + $sequence],
+                'Version' => ['L', 9000000000000 + $sequence],
+                'EffectiveAt' => ['T', 1770000000123 + $sequence],
+                'Ratio' => ['D', 1.25 + $sequence],
+                'Active' => ['B', $sequence % 2 === 0],
+            ];
             $message = new Message($body);
             $message->setMessageId($id);
+            $message->setCorrelationId($correlationId);
+            $message->setSubject($subject);
+            $message->setContentType($contentType);
+            foreach ($properties as $key => [$type, $value]) {
+                $message->setApplicationProperty($key, $type, $value);
+            }
             $messages[] = $message;
-            $expectedBodies[$id] = $body;
+            $expectedMessages[$id] = compact('body', 'correlationId', 'subject', 'contentType', 'properties');
         }
         $bulkResult = $bulkSender->publishBulkWithResult('test-queue', $messages);
         check($bulkResult['publishedCount'] === 50 && count($bulkResult['results']) === 50,
@@ -95,13 +113,20 @@ try {
         check(count($received) === 10, 'Each bulk receive completes ten messages');
         foreach ($received as $message) {
             $id = $message->getMessageId();
-            check(isset($expectedBodies[$id]) && $message->getBody() === $expectedBodies[$id],
-                'Each bulk input produces one matching broker message');
-            unset($expectedBodies[$id]);
+            check(isset($expectedMessages[$id]), 'Received a unique ID from the matching bulk input');
+            $expected = $expectedMessages[$id];
+            check($message->getBody() === $expected['body'], 'Received body matches its message ID');
+            check($message->getCorrelationId() === $expected['correlationId'], 'Received correlation ID matches its message ID');
+            check($message->getSubject() === $expected['subject'], 'Received subject matches its message ID');
+            check($message->getContentType() === $expected['contentType'], 'Received content type matches its message ID');
+            foreach ($expected['properties'] as $key => [, $value]) {
+                check($message->getApplicationProperty($key) === $value, 'Received application property matches its type and ID: ' . $key);
+            }
+            unset($expectedMessages[$id]);
         }
     }
-    check($expectedBodies === [] && receiveBatch($receiver, 1) === [], 'Exactly 100 bulk messages were received');
-    echo "Bulk publishing: two calls of 50 matched 100 receiver bodies and IDs\n";
+    check($expectedMessages === [] && receiveBatch($receiver, 1) === [], 'Exactly 100 bulk messages were received');
+    echo "Bulk publishing: two calls of 50 matched 100 receiver bodies, IDs and properties\n";
 
     foreach ([1, 2, 10] as $batchSize) {
         $expected = publishMessages($run . '-batch' . $batchSize, 40);

@@ -19,6 +19,7 @@
 #include "Producer.h"
 #include "Consumer.h"
 #include "Message.h"
+#include "Utf8.h"
 
 namespace
 {
@@ -684,20 +685,8 @@ std::string Connection::quote(const std::string &value)
             output << '\\' << character;
         } else if (character >= 0x80) {
             // Keep valid UTF-8 IDs unchanged, escaping malformed/binary bytes.
-            size_t length = character >= 0xc2 && character <= 0xdf ? 2 :
-                (character >= 0xe0 && character <= 0xef ? 3 :
-                (character >= 0xf0 && character <= 0xf4 ? 4 : 0));
-            bool valid = length != 0 && index + length <= value.size();
-            for (size_t offset = 1; valid && offset < length; ++offset) {
-                unsigned char next = value[index + offset];
-                valid = next >= 0x80 && next <= 0xbf;
-                if (offset == 1) {
-                    valid = valid && !(character == 0xe0 && next < 0xa0) &&
-                        !(character == 0xed && next >= 0xa0) && !(character == 0xf0 && next < 0x90) &&
-                        !(character == 0xf4 && next >= 0x90);
-                }
-            }
-            if (valid) {
+            const size_t length = utf8_sequence_length(value, index);
+            if (length != 0) {
                 output.write(value.data() + index, length);
                 index += length - 1;
             } else {

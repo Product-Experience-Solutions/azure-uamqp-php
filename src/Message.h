@@ -30,6 +30,12 @@ public:
     Php::Value getMessageId();
     Php::Value ensureMessageId();
     void setMessageId(Php::Parameters &params);
+    Php::Value getCorrelationId();
+    void setCorrelationId(Php::Parameters &params);
+    Php::Value getContentType();
+    void setContentType(Php::Parameters &params);
+    Php::Value getSubject();
+    void setSubject(Php::Parameters &params);
     Php::Value getDeliveryCount();
     Php::Value getApplicationProperty(Php::Parameters &params);
     Php::Value getApplicationProperties();

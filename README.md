@@ -70,6 +70,35 @@ The return array contains `transport`, `publishedCount` for explicitly accepted 
 
 The call opens one sender and waits for each message's disposition before sending the next. One timeout budget covers the whole call's connection setup and dispatch. A definitive rejection leaves earlier results intact and allows subsequent messages while the sender is open. If a timeout or transport failure ends the send, untouched entries are reported as `failed` with `errorCode = not-submitted`. An attempted delivery without a definitive disposition is `unknown` and may already be present on the broker.
 
+## Setting message properties
+
+Set properties on each `Message` before passing it to a single or bulk publish call.
+
+```php
+$message = new Azure\uAMQP\Message('{"sequence":1}');
+$message->setMessageId('shipment-1');
+$message->setCorrelationId('shipment-run-1');
+$message->setContentType('application/json');
+$message->setSubject('shipment.created');
+$message->setApplicationProperty('MessageType', 'S', 'OF001');
+$message->setApplicationProperty('Sequence', 'I', 1);
+```
+
+Use the corresponding getters to read these fields on a received message. An absent system property returns `null`. Outbound MessageId, CorrelationId and Subject are AMQP strings. ContentType accepts nonempty printable ASCII and uses an AMQP symbol. MessageId takes 1 to 128 characters.
+
+Application property names take nonempty UTF-8 strings. The type code determines the PHP value accepted and its AMQP encoding.
+
+| Code | Value |
+| --- | --- |
+| `S` | UTF-8 string |
+| `B` | Boolean |
+| `I` | Signed 32-bit integer |
+| `L` | Signed 64-bit integer |
+| `T` | Integer timestamp in milliseconds |
+| `D` | Finite float or integer encoded as a double |
+
+Setters throw a PHP exception on invalid input and preserve the message's previous properties. String values must fit within 32 KiB and contain no null bytes. The encoded name and value of each application property must fit within 32 KiB. Service Bus applies its total header limit when publishing.
+
 ## Receiving safely
 
 `Connection::setCallback($resource, $onMessage, $loop, $maxLinkCredit)` accepts an optional positive
@@ -88,11 +117,11 @@ Successful callbacks complete deliveries immediately; if processing happens late
 durable handoff before returning or make that processing idempotent. This API does not defer
 completion to a later application acknowledgement.
 
-Messages retain their bodies and metadata after callbacks. Use `getMessageId()`,
+Messages retain their bodies and metadata after callbacks. Use the system property getters,
 `getDeliveryCount()`, `getApplicationProperties()`, and `getMessageAnnotations()` for correlation.
 Individual property/annotation getters accept an optional legacy type argument; without it,
 PHP scalar types are preserved. Unsigned values exceeding PHP's integer range are decimal
-strings. `setMessageId(string)` sets the broker message ID.
+strings.
 
 With connection debug enabled, `UAMQP_DEBUG_FILE` receives protocol frames and structured
 receiver events including timestamps, connection identity, delivery IDs, broker metadata,
@@ -107,7 +136,8 @@ are tracked by `make`, so changes to native class layouts trigger the necessary 
 After building in the Docker development environment, run `make test test-credit`,
 `php tests/message-metadata-test.php`, and `bash scripts/run-e2e.sh`. The broker regression uses
 only the local emulator and verifies repeated batches of 1, 2, and 10, early stops, exceptions,
-message identity, and an empty dead-letter queue.
+message identity, and an empty dead-letter queue. It also checks bodies and properties on all
+100 messages delivered from two bulk calls.
 
 ## Releasing
 

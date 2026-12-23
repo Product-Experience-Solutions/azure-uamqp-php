@@ -60,6 +60,18 @@ extern "C" {
         message.method<&Message::setMessageId>("setMessageId", {
             Php::ByVal("value", Php::Type::String)
         });
+        message.method<&Message::getCorrelationId>("getCorrelationId");
+        message.method<&Message::setCorrelationId>("setCorrelationId", {
+            Php::ByVal("value", Php::Type::String)
+        });
+        message.method<&Message::getContentType>("getContentType");
+        message.method<&Message::setContentType>("setContentType", {
+            Php::ByVal("value", Php::Type::String)
+        });
+        message.method<&Message::getSubject>("getSubject");
+        message.method<&Message::setSubject>("setSubject", {
+            Php::ByVal("value", Php::Type::String)
+        });
         message.method<&Message::getApplicationProperty>("getApplicationProperty", {
             Php::ByVal("key", Php::Type::String),
             Php::ByVal("type", Php::Type::String, false)

@@ -180,7 +180,8 @@ if ($mode === 'bulk-preflight') {
     ], JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
-if ($mode === 'bulk' || $mode === 'single-benchmark') {
+$withMetadata = in_array($mode, ['metadata-bulk', 'metadata-single'], true);
+if ($mode === 'bulk' || $mode === 'single-benchmark' || $withMetadata) {
     $messages = [];
     for ($index = 0; $index < (int) $argv[3]; ++$index) {
         $body = sprintf(
@@ -192,11 +193,22 @@ if ($mode === 'bulk' || $mode === 'single-benchmark') {
         if ($index % 2 === 0) {
             $item->setMessageId(sprintf('fixture-%04d', $index));
         }
+        if ($withMetadata) {
+            $item->setCorrelationId('correlation-' . $index);
+            $item->setSubject('Product change ' . $index);
+            $item->setContentType($index % 2 === 0 ? 'application/json' : 'application/x-of001');
+            $item->setApplicationProperty('MessageType', 'S', 'Product-' . $index);
+            $item->setApplicationProperty('Priority', 'I', -402 + $index);
+            $item->setApplicationProperty('Version', 'L', 9000000000000 + $index);
+            $item->setApplicationProperty('EffectiveAt', 'T', 1770000000123 + $index);
+            $item->setApplicationProperty('Ratio', 'D', 1.25 + $index);
+            $item->setApplicationProperty('Active', 'B', $index % 2 === 0);
+        }
         $messages[] = $item;
     }
     $timeoutMs = (int) $argv[4];
     $start = hrtime(true);
-    if ($mode === 'bulk') {
+    if ($mode === 'bulk' || $mode === 'metadata-bulk') {
         $result = $connection->publishBulkWithResult('publish-test', $messages, $timeoutMs);
     } else {
         $result = ['transport' => 'amqp', 'publishedCount' => 0, 'results' => []];
@@ -280,30 +292,109 @@ def read_octets(encoded, offset, small, large):
     return value
 
 
-def verify_bulk_transfer(transfer, index):
-    payload_start = 5 + transfer[4] if transfer[3] == 0xC0 else 8 + struct.unpack_from("!I", transfer, 4)[0]
-    properties = transfer.index(b"\x00\x53\x73", payload_start)
-    message_id_offset = properties + {0xC0: 6, 0xD0: 12}[transfer[properties + 3]]
-    message_id = read_octets(transfer, message_id_offset, 0xA1, 0xB1).decode("ascii")
-    data_offset = transfer.index(b"\x00\x53\x75", properties) + 3
-    body = read_octets(transfer, data_offset, 0xA0, 0xB0)
-    expected_body = json.dumps({
+def transfer_payload_start(transfer):
+    return 5 + transfer[4] if transfer[3] == 0xC0 else 8 + struct.unpack_from("!I", transfer, 4)[0]
+
+
+def expected_bulk_body(index):
+    return json.dumps({
         "interface": "OF001",
         "sku": f"P{index:06d}",
         "operation": "upsert",
         "description": "x" * (500 + index % 4 * 450),
     }, separators=(",", ":")).encode("ascii")
+
+
+def verify_bulk_transfer(transfer, index):
+    payload_start = transfer_payload_start(transfer)
+    properties = transfer.index(b"\x00\x53\x73", payload_start)
+    message_id_offset = properties + {0xC0: 6, 0xD0: 12}[transfer[properties + 3]]
+    message_id = read_octets(transfer, message_id_offset, 0xA1, 0xB1).decode("ascii")
+    data_offset = transfer.index(b"\x00\x53\x75", properties) + 3
+    body = read_octets(transfer, data_offset, 0xA0, 0xB0)
+    expected_body = expected_bulk_body(index)
     assert body == expected_body, (index, len(body), len(expected_body))
     return message_id
 
 
-def exchange_bulk(peer, outcomes, first_outcome_delay):
+def read_wire_value(data, offset):
+    """Decode the fixture's AMQP value types, keeping their wire type tags."""
+    kind = data[offset]
+    offset += 1
+    literals = {0x40: ("null", None), 0x41: ("boolean", True), 0x42: ("boolean", False),
+                0x43: ("uint", 0), 0x45: ("list", [])}
+    numbers = {0x50: ("ubyte", ">B"), 0x52: ("uint", ">B"), 0x54: ("int", ">b"),
+               0x55: ("long", ">b"), 0x56: ("boolean", ">?"), 0x70: ("uint", ">I"),
+               0x71: ("int", ">i"), 0x81: ("long", ">q"), 0x82: ("double", ">d"), 0x83: ("timestamp", ">q")}
+    octets = {0xA0: "binary", 0xA1: "string", 0xA3: "symbol", 0xB0: "binary", 0xB1: "string", 0xB3: "symbol"}
+
+    if kind in literals:
+        return literals[kind], offset
+    if kind in numbers:
+        name, layout = numbers[kind]
+        value = struct.unpack_from(layout, data, offset)[0]
+        return (name, value), offset + struct.calcsize(layout)
+    if kind in octets:
+        width = 1 if kind < 0xB0 else 4
+        size = int.from_bytes(data[offset:offset + width], "big")
+        start = offset + width
+        value = data[start:start + size]
+        assert len(value) == size
+        name = octets[kind]
+        return (name, value if name == "binary" else value.decode("utf-8")), start + size
+
+    assert kind in (0xC0, 0xC1, 0xD0, 0xD1), f"Unexpected AMQP type {kind:#x}"
+    width = 1 if kind < 0xD0 else 4
+    size = int.from_bytes(data[offset:offset + width], "big")
+    end = offset + width + size
+    count = int.from_bytes(data[offset + width:offset + 2 * width], "big")
+    offset += 2 * width
+    items = []
+    for _ in range(count):
+        item, offset = read_wire_value(data, offset)
+        items.append(item)
+    assert offset == end
+    return ("map" if kind & 1 else "list", items), offset
+
+
+def verify_metadata_transfer(transfer, index):
+    offset = transfer_payload_start(transfer)
+    sections = {}
+    while offset < len(transfer):
+        assert transfer[offset:offset + 2] == b"\x00\x53"
+        descriptor = transfer[offset + 2]
+        assert descriptor not in sections
+        sections[descriptor], offset = read_wire_value(transfer, offset + 3)
+
+    kind, properties = sections[0x73]
+    assert kind == "list"
+    assert properties[0][0] == "string"
+    assert properties[3] == ("string", f"Product change {index}")
+    assert properties[5] == ("string", f"correlation-{index}")
+    assert properties[6] == ("symbol", "application/json" if index % 2 == 0 else "application/x-of001")
+
+    kind, entries = sections[0x74]
+    expected = {
+        "MessageType": ("string", f"Product-{index}"),
+        "Priority": ("int", -402 + index),
+        "Version": ("long", 9000000000000 + index),
+        "EffectiveAt": ("timestamp", 1770000000123 + index),
+        "Ratio": ("double", 1.25 + index),
+        "Active": ("boolean", index % 2 == 0),
+    }
+    assert kind == "map" and len(entries) == 2 * len(expected)
+    assert dict(zip(entries[::2], entries[1::2])) == {("string", key): value for key, value in expected.items()}
+    assert sections[0x75] == ("binary", expected_bulk_body(index))
+    return properties[0][1]
+
+
+def exchange_bulk(peer, outcomes, first_outcome_delay, verify_transfer):
     wire_ids = []
     with peer.makefile("rb") as reader:
         channel = open_sender(peer, reader, len(outcomes) + 1)
         for index, outcome in enumerate(outcomes):
             _, transfer = expect(reader, 0x14)  # TRANSFER
-            wire_ids.append(verify_bulk_transfer(transfer, index))
+            wire_ids.append(verify_transfer(transfer, index))
             if outcome == "disconnect":
                 return wire_ids
             if index == 0 and first_outcome_delay:
@@ -318,6 +409,8 @@ def exchange_bulk(peer, outcomes, first_outcome_delay):
 def run_bulk(outcomes=(), count=None, timeout_ms=10000, mode="bulk", first_outcome_delay=0):
     wire_ids = []
     connection_count = 0
+    single_send = mode in ("single-benchmark", "metadata-single")
+    verify_transfer = verify_metadata_transfer if mode.startswith("metadata-") else verify_bulk_transfer
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -331,20 +424,20 @@ def run_bulk(outcomes=(), count=None, timeout_ms=10000, mode="bulk", first_outco
             text=True,
         ) as php:
             try:
-                cycles = len(outcomes) if mode == "single-benchmark" else (1 if outcomes else 0)
+                cycles = len(outcomes) if single_send else (1 if outcomes else 0)
                 for index in range(cycles):
                     peer, _ = listener.accept()
                     connection_count += 1
                     with peer:
                         peer.settimeout(TEST_WAIT_SECONDS)
                         peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        if mode == "single-benchmark":
+                        if single_send:
                             wire = exchange(peer, outcomes[index])
-                            wire_ids.append(verify_bulk_transfer(wire, index))
+                            wire_ids.append(verify_transfer(wire, index))
                         elif outcomes[0] == "opening-timeout":
                             exchange(peer, "opening-timeout")
                         else:
-                            wire_ids.extend(exchange_bulk(peer, outcomes, first_outcome_delay))
+                            wire_ids.extend(exchange_bulk(peer, outcomes, first_outcome_delay, verify_transfer))
                 result = parse_result(php)
                 assert not select.select([listener], [], [], 0)[0], "Unexpected extra connection or retry"
                 return result, wire_ids, connection_count
@@ -433,6 +526,14 @@ def verify_bulk_api():
         )
 
 
+def verify_metadata_api():
+    for mode, count in (("metadata-single", 1), ("metadata-bulk", 2)):
+        report, wire_ids, connections = run_bulk(("accept",) * count, mode=mode)
+        assert len(wire_ids) == count
+        verify_bulk(report, wire_ids, ["accepted"] * count, 1, connections)
+    print("PHP publish metadata tests passed: single and bulk wire types, values, message IDs and bodies")
+
+
 def main():
     cases = [
         ("accept", "accepted", "accepted", 1, None, None),
@@ -462,6 +563,7 @@ def main():
     assert isinstance(error, str) and "amqp:unauthorized-access" in error and "synthetic peer detail" not in error, error
     print("PHP publish result tests passed: acceptance, non-acceptance, timeouts, disconnect and explicit retry")
     verify_bulk_api()
+    verify_metadata_api()
 
 
 if __name__ == "__main__":
